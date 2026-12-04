@@ -836,42 +836,47 @@ def main():
         print(msg_missing)
         send_telegram(msg_missing)
 
-    if REPORT_MODE == "TOTAL":
-        # Total workflow: aggregate MB + MT + MN for the latest matching weekday.
-        total_message = build_total_weekday_report(df, weekday_today)
-        print(total_message)
-        send_telegram(total_message)
+    # Every regional workflow sends BOTH:
+    # 1) its own region report and charts;
+    # 2) the cross-region total report (MB + MT + MN).
+    # This intentionally follows the selected "Approach A", so running
+    # all three regional workflows will send the total report three times.
 
-    else:
-        # Region workflows: retain the existing 30D charts and add the 3-completed-day
-        # 2-digit occurrence breakdown. No cross-region total is sent here.
-        if REPORT_TYPE not in {"MB", "MT", "MN"}:
-            raise ValueError("REPORT_TYPE must be MB, MT or MN")
-        region_df = df.loc[df["Region"] == REPORT_TYPE].copy()
-        if region_df.empty:
-            raise ValueError(f"No scraped data found for REPORT_TYPE={REPORT_TYPE}")
+    if REPORT_TYPE not in {"MB", "MT", "MN"}:
+        raise ValueError("REPORT_TYPE must be MB, MT or MN")
 
-        region_message = build_region_last3days_report(region_df, REPORT_TYPE)
-        print(region_message)
-        send_telegram(region_message)
+    region_df = df.loc[df["Region"] == REPORT_TYPE].copy()
+    if region_df.empty:
+        raise ValueError(f"No scraped data found for REPORT_TYPE={REPORT_TYPE}")
 
-        dataset_date = region_df["Date"].max().normalize()
-        for digit_type in (2, 3):
-            print(f"Building {digit_type}-digit Group Analysis chart...")
-            chart, file_name = build_group_chart(
-                region_df,
-                REPORT_TYPE,
-                dataset_date,
-                weekday_today,
-                digit_type=digit_type
-            )
-            caption = (
-                f"📊 {REPORT_TYPE}-Thống kê nhóm {digit_type} trong 30D\n"
-                f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
-            )
-            print(f"Sending {file_name}...")
-            send_telegram_photo(chart, caption)
-            chart.close()
+    print(f"Building {REPORT_TYPE} regional report...")
+    region_message = build_region_last3days_report(region_df, REPORT_TYPE)
+    print(region_message)
+    send_telegram(region_message)
+
+    dataset_date = region_df["Date"].max().normalize()
+    for digit_type in (2, 3):
+        print(f"Building {digit_type}-digit Group Analysis chart...")
+        chart, file_name = build_group_chart(
+            region_df,
+            REPORT_TYPE,
+            dataset_date,
+            weekday_today,
+            digit_type=digit_type
+        )
+        caption = (
+            f"📊 {REPORT_TYPE}-Thống kê nhóm {digit_type} trong 30D\\n"
+            f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
+        )
+        print(f"Sending {file_name}...")
+        send_telegram_photo(chart, caption)
+        chart.close()
+
+    # Total report is appended to every MB/MT/MN workflow run.
+    print("Building cross-region total weekday report...")
+    total_message = build_total_weekday_report(df, weekday_today)
+    print(total_message)
+    send_telegram(total_message)
 
     print("Completed.")
 
