@@ -15,10 +15,8 @@ from datetime import timedelta
 # CONFIG
 # ==================================================
 
-REPORT_TYPE = os.getenv(
-    "REPORT_TYPE",
-    "MB"
-)
+REPORT_TYPE = os.getenv("REPORT_TYPE", "MB").upper()
+REPORT_MODE = os.getenv("REPORT_MODE", "REGION").upper()
 
 # ==================================================
 # CONFIG
@@ -685,128 +683,195 @@ def build_group_chart(
     return image_buffer, file_name
 
 
+
+def _group_number(number):
+    """Return the 00-09 ... 90-99 group index for a two-digit number."""
+    value = str(number).zfill(2)[-2:]
+    return int(value) // 10
+
+
+def _format_group_lines(data, title_prefix):
+    """Format all ten groups, including groups with no occurrences."""
+    lines = [title_prefix]
+    for group_idx in range(10):
+        start = group_idx * 10
+        end = start + 9
+        counts = (
+            data.loc[data["Number2D"].map(_group_number) == group_idx,
+                     "Number2D"]
+            .value_counts()
+            .sort_index()
+        )
+        number_text = ", ".join(
+            f"{number} ({int(count)})" for number, count in counts.items()
+        )
+        if not number_text:
+            number_text = "Không có"
+        lines.append(f"<b>Nhóm {start:02d}-{end:02d}</b>: {number_text}")
+    return lines
+
+
+def build_region_last3days_report(region_df, region_name):
+    """Count every 2D occurrence over the last 3 completed draw dates."""
+    today = pd.Timestamp.now().normalize()
+    dated = region_df.copy()
+    dated["_Date"] = pd.to_datetime(dated["Date"]).dt.normalize()
+    completed = dated.loc[dated["_Date"] < today]
+    dates = sorted(completed["_Date"].dropna().unique())[-3:]
+    if len(dates) < 3:
+        raise ValueError(
+            f"{region_name}: cần đủ 3 ngày xổ số đã hoàn tất, hiện có {len(dates)} ngày"
+        )
+    selected = completed.loc[completed["_Date"].isin(dates)].copy()
+    selected["Number2D"] = selected["Number"].astype(str).str[-2:].str.zfill(2)
+    date_text = ", ".join(pd.Timestamp(d).strftime("%d/%m") for d in dates)
+    lines = [
+        f"📊 <b>THỐNG KÊ {region_name} - 2 SỐ</b>",
+        f"3 ngày xổ số gần nhất (đã hoàn tất): {date_text}",
+        "Mỗi kết quả giải được tính là một lần xuất hiện.",
+        ""
+    ]
+    lines.extend(_format_group_lines(selected, ""))
+    return "\n".join(line for line in lines if line is not None)
+
+
+def build_total_weekday_report(df, weekday_today):
+    """Aggregate all regions for the latest complete weekday draw and compare last week."""
+    work = df.copy()
+    work["_Date"] = pd.to_datetime(work["Date"]).dt.normalize()
+    work["Number2D"] = work["Number"].astype(str).str[-2:].str.zfill(2)
+    anchor = get_current_draw_date()
+    dates = sorted(
+        work.loc[
+            (work["_Date"] <= anchor)
+            & (work["_Date"].dt.dayofweek == weekday_today),
+            "_Date"
+        ].dropna().unique(),
+        reverse=True
+    )
+    regions = {"MB", "MT", "MN"}
+    current_date = None
+    previous_date = None
+    for candidate in dates:
+        current_regions = set(work.loc[work["_Date"] == candidate, "Region"].unique())
+        previous_candidate = pd.Timestamp(candidate) - pd.Timedelta(days=7)
+        previous_regions = set(work.loc[work["_Date"] == previous_candidate, "Region"].unique())
+        if regions.issubset(current_regions) and regions.issubset(previous_regions):
+            current_date = pd.Timestamp(candidate)
+            previous_date = previous_candidate
+            break
+    if current_date is None:
+        raise ValueError(
+            "Không tìm được cặp ngày cùng thứ có đủ dữ liệu MB, MT và MN "
+            "cho tuần hiện tại và tuần trước. Không tự xem vùng thiếu dữ liệu là 0."
+        )
+
+    current = work.loc[work["_Date"] == current_date].copy()
+    previous = work.loc[work["_Date"] == previous_date].copy()
+    lines = [
+        f"📊 <b>THỐNG KÊ TỔNG - 2 SỐ | {WEEKDAY_NAMES[weekday_today].upper()}</b>",
+        f"Ngày thống kê: {current_date:%d/%m/%Y}",
+        f"So sánh với: {previous_date:%d/%m/%Y}",
+        "Phạm vi: MB + MT + MN; mỗi kết quả giải tính là một lần xuất hiện.",
+        ""
+    ]
+    for group_idx in range(10):
+        start, end = group_idx * 10, group_idx * 10 + 9
+        current_group = current.loc[current["Number2D"].map(_group_number) == group_idx]
+        previous_group = previous.loc[previous["Number2D"].map(_group_number) == group_idx]
+        current_total = len(current_group)
+        previous_total = len(previous_group)
+        diff = current_total - previous_total
+        if diff > 0:
+            change = f"Tăng {diff} lần"
+        elif diff < 0:
+            change = f"Giảm {abs(diff)} lần"
+        else:
+            change = "Không đổi"
+        counts = current_group["Number2D"].value_counts().sort_index()
+        number_text = ", ".join(
+            f"{number} ({int(count)})" for number, count in counts.items()
+        ) or "Không có"
+        lines.append(
+            f"<b>Nhóm {start:02d}-{end:02d}</b>: {change} so với {WEEKDAY_NAMES[weekday_today].lower()} tuần trước "
+            f"({previous_total} → {current_total} lần)"
+        )
+        lines.append(f"Số đã ra: {number_text}")
+    return "\n".join(lines)
+
+
 def main():
 
     print("Loading data...")
-
-    (
-        df,
-        df_mb,
-        df_mt,
-        df_mn
-    ) = load_data()
-
+    df, df_mb, df_mt, df_mn = load_data()
     df = prepare_data(df)
 
     print("Building Missing Report...")
-
     df_top10_missing = build_missing_report(df)
-
-    # Alert only numbers missing for at least 3 days.
     df_top10_missing_alert = (
-        df_top10_missing[
-            df_top10_missing["MissingDays"] >= 3
-        ]
+        df_top10_missing[df_top10_missing["MissingDays"] >= 3]
         .reset_index(drop=True)
     )
 
-    # Resolve the selected report region.
-    if REPORT_TYPE == "MN":
-        report_region = "MN"
-    elif REPORT_TYPE == "MT":
-        report_region = "MT"
-    else:
-        report_region = "MB"
-
-    region_df = df.loc[
-        df["Region"] == report_region
-    ].copy()
-
-    if region_df.empty:
-        raise ValueError(
-            f"No scraped data found for REPORT_TYPE={report_region}"
-        )
-
-    dataset_date = (
-        region_df["Date"].max().normalize()
-    )
-
-    # SameDay is based on the actual current weekday, not the latest
-    # available draw date's weekday.
     weekday_today = pd.Timestamp.now().dayofweek
     weekday_name = WEEKDAY_NAMES[weekday_today]
+    print(f"REPORT_MODE = {REPORT_MODE}")
+    print(f"REPORT_TYPE = {REPORT_TYPE}")
+    print(f"Current weekday = {weekday_name}")
 
-    print(f"REPORT_TYPE = {report_region}")
-    print(f"Latest data date = {dataset_date:%d/%m/%Y}")
-    print(f"SameDay weekday = {weekday_name}")
-
-    # ==================================
-    # MESSAGE 1 - MISSING NUMBER
-    # ==================================
-
+    # OUTPUT 1 remains unchanged in purpose and continues to use the full dataset.
     if df_top10_missing_alert.empty:
         print("No number missing >= 3 days. Skip Missing Number message.")
     else:
+        dataset_date = pd.to_datetime(df["Date"]).max().normalize()
         msg_missing = (
             "🎯 MISSING NUMBER >= 3 DAYs\n\n"
             f"📅 Dữ liệu mới nhất vào : {dataset_date:%d/%m/%Y}\n\n"
         )
-
         for _, row in df_top10_missing_alert.iterrows():
             msg_missing += (
-                f"{row['Number2D']} | "
-                f"{row['MissingDays']} ngay | "
+                f"{row['Number2D']} | {row['MissingDays']} ngay | "
                 f"{row['LastRegion']}\n"
             )
-
         print(msg_missing)
         send_telegram(msg_missing)
 
-    # ==================================
-    # MESSAGE 2 - GROUP ANALYSIS 2 DIGITS
-    # ==================================
+    if REPORT_MODE == "TOTAL":
+        # Total workflow: aggregate MB + MT + MN for the latest matching weekday.
+        total_message = build_total_weekday_report(df, weekday_today)
+        print(total_message)
+        send_telegram(total_message)
 
-    print("Building 2-digit Group Analysis chart...")
+    else:
+        # Region workflows: retain the existing 30D charts and add the 3-completed-day
+        # 2-digit occurrence breakdown. No cross-region total is sent here.
+        if REPORT_TYPE not in {"MB", "MT", "MN"}:
+            raise ValueError("REPORT_TYPE must be MB, MT or MN")
+        region_df = df.loc[df["Region"] == REPORT_TYPE].copy()
+        if region_df.empty:
+            raise ValueError(f"No scraped data found for REPORT_TYPE={REPORT_TYPE}")
 
-    chart_2d, file_2d = build_group_chart(
-        region_df,
-        report_region,
-        dataset_date,
-        weekday_today,
-        digit_type=2
-    )
+        region_message = build_region_last3days_report(region_df, REPORT_TYPE)
+        print(region_message)
+        send_telegram(region_message)
 
-    caption_2d = (
-        f"📊 {report_region}-Thống kê nhóm 2 trong 30D\n"
-        f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
-    )
-
-    print(f"Sending {file_2d}...")
-    send_telegram_photo(chart_2d, caption_2d)
-    chart_2d.close()
-
-    # ==================================
-    # MESSAGE 3 - GROUP ANALYSIS 3 DIGITS
-    # ==================================
-
-    print("Building 3-digit Group Analysis chart...")
-
-    chart_3d, file_3d = build_group_chart(
-        region_df,
-        report_region,
-        dataset_date,
-        weekday_today,
-        digit_type=3
-    )
-
-    caption_3d = (
-        f"📊 {report_region}-Thống kê nhóm 3 trong 30D\n"
-        f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
-    )
-
-    print(f"Sending {file_3d}...")
-    send_telegram_photo(chart_3d, caption_3d)
-    chart_3d.close()
+        dataset_date = region_df["Date"].max().normalize()
+        for digit_type in (2, 3):
+            print(f"Building {digit_type}-digit Group Analysis chart...")
+            chart, file_name = build_group_chart(
+                region_df,
+                REPORT_TYPE,
+                dataset_date,
+                weekday_today,
+                digit_type=digit_type
+            )
+            caption = (
+                f"📊 {REPORT_TYPE}-Thống kê nhóm {digit_type} trong 30D\n"
+                f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
+            )
+            print(f"Sending {file_name}...")
+            send_telegram_photo(chart, caption)
+            chart.close()
 
     print("Completed.")
 
