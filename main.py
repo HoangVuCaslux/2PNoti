@@ -736,67 +736,118 @@ def build_region_last3days_report(region_df, region_name):
 
 
 def build_total_weekday_report(df, weekday_today):
-    """Aggregate all regions for the latest complete weekday draw and compare last week."""
+    """Compare the current calendar date with the same weekday last week.
+
+    Regions without records on either comparison date are excluded from both
+    sides, so the comparison uses the same regional coverage.
+    """
     work = df.copy()
     work["_Date"] = pd.to_datetime(work["Date"]).dt.normalize()
-    work["Number2D"] = work["Number"].astype(str).str[-2:].str.zfill(2)
-    anchor = get_current_draw_date()
-    dates = sorted(
-        work.loc[
-            (work["_Date"] <= anchor)
-            & (work["_Date"].dt.dayofweek == weekday_today),
-            "_Date"
-        ].dropna().unique(),
-        reverse=True
+    work["Number2D"] = (
+        work["Number"].astype(str).str[-2:].str.zfill(2)
     )
-    regions = {"MB", "MT", "MN"}
-    current_date = None
-    previous_date = None
-    for candidate in dates:
-        current_regions = set(work.loc[work["_Date"] == candidate, "Region"].unique())
-        previous_candidate = pd.Timestamp(candidate) - pd.Timedelta(days=7)
-        previous_regions = set(work.loc[work["_Date"] == previous_candidate, "Region"].unique())
-        if regions.issubset(current_regions) and regions.issubset(previous_regions):
-            current_date = pd.Timestamp(candidate)
-            previous_date = previous_candidate
-            break
-    if current_date is None:
-        raise ValueError(
-            "Không tìm được cặp ngày cùng thứ có đủ dữ liệu MB, MT và MN "
-            "cho tuần hiện tại và tuần trước. Không tự xem vùng thiếu dữ liệu là 0."
-        )
 
-    current = work.loc[work["_Date"] == current_date].copy()
-    previous = work.loc[work["_Date"] == previous_date].copy()
+    # Use Vietnam's current calendar date, not get_current_draw_date().
+    # get_current_draw_date() intentionally shifts to yesterday before 19:00,
+    # which is unsuitable for this report's requested date anchor.
+    current_date = (
+        pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
+        .normalize()
+        .tz_localize(None)
+    )
+    previous_date = current_date - pd.Timedelta(days=7)
+
+    expected_regions = ["MB", "MT", "MN"]
+    current_all = work.loc[work["_Date"] == current_date].copy()
+    previous_all = work.loc[work["_Date"] == previous_date].copy()
+
+    current_regions = [
+        region for region in expected_regions
+        if not current_all.loc[current_all["Region"] == region].empty
+    ]
+    previous_regions = [
+        region for region in expected_regions
+        if not previous_all.loc[previous_all["Region"] == region].empty
+    ]
+
+    # Compare only regions that have data on BOTH dates. This avoids
+    # interpreting a missing region as zero and keeps the comparison fair.
+    comparable_regions = [
+        region for region in expected_regions
+        if region in current_regions and region in previous_regions
+    ]
+
     lines = [
         f"📊 <b>THỐNG KÊ TỔNG - 2 SỐ | {WEEKDAY_NAMES[weekday_today].upper()}</b>",
         f"Ngày thống kê: {current_date:%d/%m/%Y}",
         f"So sánh với: {previous_date:%d/%m/%Y}",
-        "Phạm vi: MB + MT + MN; mỗi kết quả giải tính là một lần xuất hiện.",
-        ""
+        "Miền có dữ liệu ngày thống kê: " + (", ".join(current_regions) or "Chưa có"),
+        "Miền có dữ liệu ngày tuần trước: " + (", ".join(previous_regions) or "Chưa có"),
     ]
+
+    if not comparable_regions:
+        lines.extend([
+            "Miền được dùng để so sánh: Không có",
+            "Chưa có miền nào có dữ liệu ở cả hai ngày; chưa thể tính tăng/giảm.",
+        ])
+        return "\n".join(lines)
+
+    lines.append(
+        "Miền được dùng để so sánh: " + ", ".join(comparable_regions)
+    )
+    excluded = [
+        region for region in expected_regions
+        if region not in comparable_regions
+    ]
+    if excluded:
+        lines.append(
+            "Miền bỏ qua do thiếu dữ liệu ở một trong hai ngày: "
+            + ", ".join(excluded)
+        )
+    lines.extend([
+        "Mỗi kết quả giải được tính là một lần xuất hiện.",
+        ""
+    ])
+
+    current = current_all.loc[
+        current_all["Region"].isin(comparable_regions)
+    ].copy()
+    previous = previous_all.loc[
+        previous_all["Region"].isin(comparable_regions)
+    ].copy()
+
+    current["_Group"] = current["Number2D"].map(_group_number)
+    previous["_Group"] = previous["Number2D"].map(_group_number)
+
     for group_idx in range(10):
         start, end = group_idx * 10, group_idx * 10 + 9
-        current_group = current.loc[current["Number2D"].map(_group_number) == group_idx]
-        previous_group = previous.loc[previous["Number2D"].map(_group_number) == group_idx]
+        current_group = current.loc[current["_Group"] == group_idx]
+        previous_group = previous.loc[previous["_Group"] == group_idx]
+
         current_total = len(current_group)
         previous_total = len(previous_group)
         diff = current_total - previous_total
+
         if diff > 0:
             change = f"Tăng {diff} lần"
         elif diff < 0:
             change = f"Giảm {abs(diff)} lần"
         else:
             change = "Không đổi"
+
         counts = current_group["Number2D"].value_counts().sort_index()
         number_text = ", ".join(
-            f"{number} ({int(count)})" for number, count in counts.items()
+            f"{number} ({int(count)})"
+            for number, count in counts.items()
         ) or "Không có"
+
         lines.append(
-            f"<b>Nhóm {start:02d}-{end:02d}</b>: {change} so với {WEEKDAY_NAMES[weekday_today].lower()} tuần trước "
+            f"<b>Nhóm {start:02d}-{end:02d}</b>: {change} "
+            f"so với {WEEKDAY_NAMES[weekday_today].lower()} tuần trước "
             f"({previous_total} → {current_total} lần)"
         )
         lines.append(f"Số đã ra: {number_text}")
+
     return "\n".join(lines)
 
 
@@ -813,7 +864,7 @@ def main():
         .reset_index(drop=True)
     )
 
-    weekday_today = pd.Timestamp.now().dayofweek
+    weekday_today = pd.Timestamp.now(tz="Asia/Ho_Chi_Minh").dayofweek
     weekday_name = WEEKDAY_NAMES[weekday_today]
     print(f"REPORT_MODE = {REPORT_MODE}")
     print(f"REPORT_TYPE = {REPORT_TYPE}")
