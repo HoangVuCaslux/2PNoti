@@ -51,4 +51,5 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          REPORT_MODE: TOTAL
         run: python main.py
