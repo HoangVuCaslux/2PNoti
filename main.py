@@ -3,6 +3,8 @@ import re
 import requests
 import pandas as pd
 import io
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 
@@ -524,16 +526,16 @@ def build_group_chart(
     weekday_today,
     digit_type
 ):
-    """Build a clustered column chart for 2-digit or 3-digit groups.
+    """Build a clustered column chart with occurrence labels.
 
-    Every row is one scraped prize occurrence. Repeated values are counted
-    repeatedly; this function deliberately does not deduplicate records.
+    Every scraped prize result is counted as one occurrence.
+    Repeated identical numbers are counted repeatedly.
     """
 
     if digit_type == 2:
         number_column = "Number2D"
         group_size = 10
-        chart_title = "GROUP ANALYSIS - 2 DIGITS"
+        chart_title = f"Thống kê 2 số | {region_name}"
         group_labels = [
             f"{i * 10:02d}-{i * 10 + 9:02d}"
             for i in range(10)
@@ -543,7 +545,7 @@ def build_group_chart(
     elif digit_type == 3:
         number_column = "Number3D"
         group_size = 100
-        chart_title = "GROUP ANALYSIS - 3 DIGITS"
+        chart_title = f"Thống kê 3 số | {region_name}"
         group_labels = [
             f"{i * 100:03d}-{i * 100 + 99:03d}"
             for i in range(10)
@@ -561,7 +563,7 @@ def build_group_chart(
     dataset_date = pd.Timestamp(dataset_date).normalize()
     start_date = dataset_date - pd.Timedelta(days=29)
 
-    # Use the latest available draw date as the 30-day window endpoint.
+    # The 30-day window ends on the latest available draw date.
     date_series = pd.to_datetime(region_df["Date"]).dt.normalize()
 
     window_df = region_df.loc[
@@ -573,20 +575,16 @@ def build_group_chart(
         window_df["Date"]
     ).dt.normalize()
 
-    # Convert the last 2/3 digits to a group index from 0 to 9.
     numeric_numbers = pd.to_numeric(
         window_df[number_column].astype(str),
         errors="coerce"
     )
 
-    window_df["_Group"] = (
-        numeric_numbers // group_size
-    )
-
+    window_df["_Group"] = numeric_numbers // group_size
     window_df = window_df.dropna(subset=["_Group"])
     window_df["_Group"] = window_df["_Group"].astype(int)
 
-    # Count every occurrence, including repeated identical numbers.
+    # Count every occurrence, including repeated numbers on the same day.
     all_30d = (
         window_df.groupby("_Group")
         .size()
@@ -608,30 +606,45 @@ def build_group_chart(
 
     fig, ax = plt.subplots(figsize=(12, 6), dpi=180)
 
-    ax.bar(
+    bars_all = ax.bar(
         [x - bar_width / 2 for x in x_positions],
         all_30d.values,
         width=bar_width,
-        label="All 30D",
+        label="30D gần nhất",
         color="#3478B8"
     )
 
-    ax.bar(
+    bars_same_day = ax.bar(
         [x + bar_width / 2 for x in x_positions],
         same_day_30d.values,
         width=bar_width,
-        label=f"{WEEKDAY_NAMES[weekday_today]} 30D",
+        label=f"{WEEKDAY_NAMES[weekday_today]} - 30D gần nhất",
         color="#E59A3A"
     )
 
+    # Display the occurrence count above every column.
+    ax.bar_label(
+        bars_all,
+        labels=[str(int(value)) for value in all_30d.values],
+        padding=2,
+        fontsize=8
+    )
+
+    ax.bar_label(
+        bars_same_day,
+        labels=[str(int(value)) for value in same_day_30d.values],
+        padding=2,
+        fontsize=8
+    )
+
     ax.set_title(
-        f"{chart_title} | {region_name}",
+        chart_title,
         fontsize=15,
         fontweight="bold",
-        pad=16
+        pad=18
     )
-    ax.set_xlabel("Group", fontsize=11)
-    ax.set_ylabel("Number of occurrences", fontsize=11)
+    ax.set_xlabel("Nhóm", fontsize=11)
+    ax.set_ylabel("Số lần xuất hiện", fontsize=11)
     ax.set_xticks(x_positions)
     ax.set_xticklabels(group_labels, rotation=0, fontsize=9)
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
@@ -639,11 +652,19 @@ def build_group_chart(
     ax.set_axisbelow(True)
     ax.legend(loc="upper right", frameon=False)
 
+    # Leave enough room above columns for their value labels.
+    max_value = max(
+        int(all_30d.max()),
+        int(same_day_30d.max()),
+        1
+    )
+    ax.set_ylim(0, max_value * 1.18 + 1)
+
     fig.text(
         0.5,
         0.01,
         (
-            f"30-day window: {start_date:%d/%m/%Y} - "
+            f"30 ngày: {start_date:%d/%m/%Y} - "
             f"{dataset_date:%d/%m/%Y}"
         ),
         ha="center",
@@ -756,9 +777,8 @@ def main():
     )
 
     caption_2d = (
-        f"📊 {report_region} - GROUP ANALYSIS 2 DIGITS\n"
-        f"Data through: {dataset_date:%d/%m/%Y}\n"
-        f"Comparison: All 30D vs {weekday_name} 30D"
+        f"📊 {report_region}-Thống kê nhóm 2 trong 30D\n"
+        f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
     )
 
     print(f"Sending {file_2d}...")
@@ -780,9 +800,8 @@ def main():
     )
 
     caption_3d = (
-        f"📊 {report_region} - GROUP ANALYSIS 3 DIGITS\n"
-        f"Data through: {dataset_date:%d/%m/%Y}\n"
-        f"Comparison: All 30D vs {weekday_name} 30D"
+        f"📊 {report_region}-Thống kê nhóm 3 trong 30D\n"
+        f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
     )
 
     print(f"Sending {file_3d}...")
