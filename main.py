@@ -916,7 +916,7 @@ def main():
             digit_type=digit_type
         )
         caption = (
-            f"📊 {REPORT_TYPE}-Thống kê nhóm {digit_type} trong 30D\\n"
+            f"📊 {REPORT_TYPE}-Thống kê nhóm {digit_type} trong 30D\n"
             f"Dữ liệu đến: {dataset_date:%d/%m/%Y}"
         )
         print(f"Sending {file_name}...")
