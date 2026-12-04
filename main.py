@@ -2,6 +2,9 @@ import os
 import re
 import requests
 import pandas as pd
+import io
+import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 
 from bs4 import BeautifulSoup
 from datetime import timedelta
@@ -61,6 +64,42 @@ def send_telegram(message):
     print("Status:", r.status_code)
     print("Response:", r.text)
     
+
+def send_telegram_photo(image_buffer, caption):
+
+    url = (
+        f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+    )
+
+    image_buffer.seek(0)
+
+    response = requests.post(
+        url,
+        data={
+            "chat_id": str(CHAT_ID),
+            "caption": caption
+        },
+        files={
+            "photo": (
+                "group_analysis.png",
+                image_buffer,
+                "image/png"
+            )
+        },
+        timeout=60
+    )
+
+    print("Photo status:", response.status_code)
+    print("Photo response:", response.text)
+    response.raise_for_status()
+
+    result = response.json()
+
+    if not result.get("ok", False):
+        raise RuntimeError(
+            f"Telegram photo upload failed: {result}"
+        )
+
 # ==================================================
 # MB
 # ==================================================
@@ -114,6 +153,12 @@ def scrape_mb():
         )
 
         for em in table.find_all("em"):
+
+            # If an <em> is inside a <p>, its number will be collected
+            # from the parent <p> below. Skip it here to avoid counting
+            # the same HTML result twice.
+            if em.find_parent("p") is not None:
+                continue
 
             number = re.sub(
                 r"\D",
@@ -290,7 +335,7 @@ def load_data():
     df = (
         df
         .dropna()
-        .drop_duplicates()
+        # Keep duplicate numbers: each prize occurrence must be counted.
         .sort_values(
             [
                 "Date",
@@ -458,481 +503,170 @@ def build_missing_report(df):
     return df_missing
 
 # ==================================================
-# HEAD ANALYSIS
+# GROUP ANALYSIS / CHART BUILDERS
 # ==================================================
 
-def build_head_table(
-    df_source,
-    region_name
-):
+WEEKDAY_NAMES = {
+    0: "Thứ 2",
+    1: "Thứ 3",
+    2: "Thứ 4",
+    3: "Thứ 5",
+    4: "Thứ 6",
+    5: "Thứ 7",
+    6: "Chủ Nhật"
+}
 
-    # Ngày dữ liệu mới nhất
-    dataset_date = (
-        df_source["Date"]
-        .max()
-        .normalize()
-    )
-    
-    # Ngày hiện tại dùng để tính SameDay
-    today = (
-        pd.Timestamp.now()
-        .normalize()
-    )
-        
-    # Thứ đang dùng để tính SameDay
-    weekday_today = (
-        today.dayofweek
-    )
 
-    # Chỉ lấy dữ liệu của miền
-    region_df = df_source[
-        (df_source["Region"] == region_name)
-        &
-        (
-            df_source["Number"]
-            .astype(str)
-            .str.len()
-            >= 3
-        )
-    ].copy()
-
-    # Các khoảng thời gian vẫn tính theo dataset
-    last_7_days = (
-        dataset_date
-        - pd.Timedelta(days=6)
-    )
-
-    last_14_days = (
-        dataset_date
-        - pd.Timedelta(days=13)
-    )
-
-    last_30_days = (
-        dataset_date
-        - pd.Timedelta(days=29)
-    )
-
-    # SameDay tính theo thứ của ngày hiện tại
-    same_day_df = region_df[
-        region_df["Date"].dt.dayofweek
-        == weekday_today
-    ]
-
-    same_day_14d = same_day_df[
-        same_day_df["Date"] >= last_14_days
-    ]
-
-    same_day_30d = same_day_df[
-        same_day_df["Date"] >= last_30_days
-    ]
-
-    rows = []
-
-    for head in map(str, range(10)):
-
-        temp_all = region_df[
-            region_df["Head"] == head
-        ]
-
-        count_7d = temp_all[
-            temp_all["Date"] >= last_7_days
-        ].shape[0]
-
-        count_14d = temp_all[
-            temp_all["Date"] >= last_14_days
-        ].shape[0]
-
-        count_30d = temp_all[
-            temp_all["Date"] >= last_30_days
-        ].shape[0]
-
-        sd14 = same_day_14d[
-            same_day_14d["Head"] == head
-        ].shape[0]
-
-        sd30 = same_day_30d[
-            same_day_30d["Head"] == head
-        ].shape[0]
-
-        sdall = same_day_df[
-            same_day_df["Head"] == head
-        ].shape[0]
-
-        total_count = (
-            temp_all.shape[0]
-        )
-
-        rows.append([
-            head,
-            count_7d,
-            count_14d,
-            count_30d,
-            sd14,
-            sd30,
-            sdall,
-            total_count
-        ])
-
-    result = pd.DataFrame(
-        rows,
-        columns=[
-            "Head",
-            "Count7D",
-            "Count14D",
-            "Count30D",
-            "SameDay14D",
-            "SameDay30D",
-            "SameDayAll",
-            "TotalCount"
-        ]
-    )
-
-    result["Head"] = (
-        result["Head"]
-        .astype(int)
-    )
-
-    result = (
-        result
-        .sort_values("Head")
-        .reset_index(drop=True)
-    )
-
-    result.insert(
-        0,
-        "Rank",
-        range(
-            1,
-            len(result)+1
-        )
-    )
-
-    return (
-        result,
-        dataset_date,
-        weekday_today
-    )
-    
-# ==================================================
-# PAIR ANALYSIS
-# ==================================================
-
-def build_pair_analysis(
-    df,
-    df_top10_missing,
-    region_name
-):
-
-    region_df = df[
-        (df["Region"] == region_name)
-        &
-        (
-            df["Number"]
-            .astype(str)
-            .str.len()
-            >= 3
-        )
-    ].copy()
-
-    # Ngày dữ liệu mới nhất
-    dataset_date = (
-        region_df["Date"]
-        .max()
-        .normalize()
-    )
-    
-    # Ngày hiện tại dùng để tính SameDay
-    today = (
-        pd.Timestamp.now()
-        .normalize()
-    )
-    
-    # Các khoảng thời gian vẫn tính theo dataset
-    last_14_days = (
-        dataset_date
-        - pd.Timedelta(days=13)
-    )
-    
-    last_30_days = (
-        dataset_date
-        - pd.Timedelta(days=29)
-    )
-    
-    # Thứ dùng để tính SameDay
-    weekday_today = (
-        today.dayofweek
-    )
-    
-    same_day_df = region_df[
-        region_df["Date"]
-        .dt.dayofweek
-        ==
-        weekday_today
-    ]
-    
-    same_day_14d = same_day_df[
-        same_day_df["Date"]
-        >= last_14_days
-    ]
-    
-    same_day_30d = same_day_df[
-        same_day_df["Date"]
-        >= last_30_days
-    ]    
-
-    result_text = ""
-
-    target_numbers = (
-        df_top10_missing["Number2D"]
-        .tolist()
-    )
-
-    for number2d in target_numbers:
-
-        last_digit = number2d[-1]
-
-        result_text += (
-            f"\n🎯 So {number2d}\n\n"
-        )
-
-        result_text += (
-            f"Các đầu số thường ra với đuôi {last_digit}\n\n"
-        )
-
-        # -----------------------------
-        # Đầu số đi với đuôi cuối
-        # -----------------------------
-
-        for head in map(str, range(10)):
-
-            temp14 = region_df[
-                (region_df["Number3D"].str[0] == head)
-                &
-                (region_df["Number3D"].str[-1] == last_digit)
-                &
-                (region_df["Date"] >= last_14_days)
-            ]
-
-            temp30 = region_df[
-                (region_df["Number3D"].str[0] == head)
-                &
-                (region_df["Number3D"].str[-1] == last_digit)
-                &
-                (region_df["Date"] >= last_30_days)
-            ]
-
-            same_day_14_count = same_day_14d[
-                (same_day_14d["Number3D"].str[0] == head)
-                &
-                (same_day_14d["Number3D"].str[-1] == last_digit)
-            ].shape[0]
-            
-            same_day_30_count = same_day_30d[
-                (same_day_30d["Number3D"].str[0] == head)
-                &
-                (same_day_30d["Number3D"].str[-1] == last_digit)
-            ].shape[0]
-            
-            same_day_all_count = same_day_df[
-                (same_day_df["Number3D"].str[0] == head)
-                &
-                (same_day_df["Number3D"].str[-1] == last_digit)
-            ].shape[0]
-            
-            result_text += (
-                f"🔹 Dau {head}\n"
-            )
-            
-            result_text += (
-                f"| {'14D:'+str(len(temp14)):<10}"
-                f"| {'30D:'+str(len(temp30)):<10}|\n"
-            )
-            
-            result_text += (
-                f"| {'SD14:'+str(same_day_14_count):<10}"
-                f"| {'SD30:'+str(same_day_30_count):<10}"
-                f"| {'SDAll:'+str(same_day_all_count):<10}|\n\n"
-            )
-
-        # -----------------------------
-        # Đầu số đi với chính cặp số
-        # -----------------------------
-
-        result_text += (
-            f"\nCác đầu số thường ra với {number2d}\n\n"
-        )
-
-        for head in map(str, range(10)):
-
-            target_3d = (
-                head +
-                number2d
-            )
-
-            count_all = (
-                region_df[
-                    region_df["Number3D"]
-                    ==
-                    target_3d
-                ]
-                .shape[0]
-            )
-            
-            count_sd14 = (
-                same_day_14d[
-                    same_day_14d["Number3D"]
-                    ==
-                    target_3d
-                ]
-                .shape[0]
-            )
-            
-            count_sd30 = (
-                same_day_30d[
-                    same_day_30d["Number3D"]
-                    ==
-                    target_3d
-                ]
-                .shape[0]
-            )
-            
-            count_sdall = (
-                same_day_df[
-                    same_day_df["Number3D"]
-                    ==
-                    target_3d
-                ]
-                .shape[0]
-            )
-            
-            result_text += (
-                f"🔹 Dau {head}\n"
-            )
-            
-            result_text += (
-                f"| {'All:'+str(count_all):<10}|\n"
-            )
-            
-            result_text += (
-                f"| {'SD14:'+str(count_sd14):<10}"
-                f"| {'SD30:'+str(count_sd30):<10}"
-                f"| {'SDAll:'+str(count_sdall):<10}|\n\n"
-            )
-
-    return result_text
-    
-# ==================================================
-# HEAD ANALYSIS MESSAGE
-# ==================================================
-
-def build_head_message(
-    region_name,
+def build_group_chart(
     region_df,
+    region_name,
     dataset_date,
-    weekday_today
+    weekday_today,
+    digit_type
 ):
+    """Build a clustered column chart for 2-digit or 3-digit groups.
 
-    msg = ""
+    Every row is one scraped prize occurrence. Repeated values are counted
+    repeatedly; this function deliberately does not deduplicate records.
+    """
 
-    weekday_name = {
-        0: "Thứ 2",
-        1: "Thứ 3",
-        2: "Thứ 4",
-        3: "Thứ 5",
-        4: "Thứ 6",
-        5: "Thứ 7",
-        6: "Chủ Nhật"
-    }[
-        weekday_today
-    ]    
-        
-    msg += (
-        f"📊 {region_name} ANALYSIS\n\n"
-        f"📅 Dữ liệu mới nhất vào : {dataset_date:%d/%m/%Y}\n"
-        f"📆 Ngày so sánh : {weekday_name}\n\n"
+    if digit_type == 2:
+        number_column = "Number2D"
+        group_size = 10
+        chart_title = "GROUP ANALYSIS - 2 DIGITS"
+        group_labels = [
+            f"{i * 10:02d}-{i * 10 + 9:02d}"
+            for i in range(10)
+        ]
+        file_name = "group_analysis_2_digits.png"
+
+    elif digit_type == 3:
+        number_column = "Number3D"
+        group_size = 100
+        chart_title = "GROUP ANALYSIS - 3 DIGITS"
+        group_labels = [
+            f"{i * 100:03d}-{i * 100 + 99:03d}"
+            for i in range(10)
+        ]
+        file_name = "group_analysis_3_digits.png"
+
+    else:
+        raise ValueError("digit_type must be 2 or 3")
+
+    if region_df.empty:
+        raise ValueError(
+            f"No source data available for region {region_name}"
+        )
+
+    dataset_date = pd.Timestamp(dataset_date).normalize()
+    start_date = dataset_date - pd.Timedelta(days=29)
+
+    # Use the latest available draw date as the 30-day window endpoint.
+    date_series = pd.to_datetime(region_df["Date"]).dt.normalize()
+
+    window_df = region_df.loc[
+        (date_series >= start_date)
+        & (date_series <= dataset_date)
+    ].copy()
+
+    window_df["_DrawDate"] = pd.to_datetime(
+        window_df["Date"]
+    ).dt.normalize()
+
+    # Convert the last 2/3 digits to a group index from 0 to 9.
+    numeric_numbers = pd.to_numeric(
+        window_df[number_column].astype(str),
+        errors="coerce"
     )
 
-    msg += (
-        "TẦN SUẤT RA CỦA CÁC ĐẦU SỐ\n\n"
+    window_df["_Group"] = (
+        numeric_numbers // group_size
     )
 
-    for _, row in region_df.iterrows():
+    window_df = window_df.dropna(subset=["_Group"])
+    window_df["_Group"] = window_df["_Group"].astype(int)
 
-        msg += (
-            f"🔹 Dau {row['Head']}\n"
-        )
-
-        msg += "<pre>\n"
-
-        msg += (
-            f"| {'7D:'+str(row['Count7D']):<10}"
-            f"| {'14D:'+str(row['Count14D']):<10}"
-            f"| {'30D:'+str(row['Count30D']):<10}|\n"
-        )
-
-        msg += (
-            f"| {'SD14:'+str(row['SameDay14D']):<10}"
-            f"| {'SD30:'+str(row['SameDay30D']):<10}"
-            f"| {'SDAll:'+str(row['SameDayAll']):<10}|\n"
-        )
-
-        msg += "</pre>\n\n"
-
-    return msg
-
-# ==================================================
-# PAIR ANALYSIS MESSAGES
-# ==================================================
-
-def build_pair_messages(
-    df,
-    df_missing,
-    region_name
-):
-
-    messages = []
-
-    top3_numbers = (
-        df_missing["Number2D"]
-        .head(3)
-        .tolist()
+    # Count every occurrence, including repeated identical numbers.
+    all_30d = (
+        window_df.groupby("_Group")
+        .size()
+        .reindex(range(10), fill_value=0)
     )
 
-    for number2d in top3_numbers:
+    same_day_df = window_df.loc[
+        window_df["_DrawDate"].dt.dayofweek == weekday_today
+    ]
 
-        temp_missing = pd.DataFrame(
-            {
-                "Number2D": [number2d]
-            }
-        )
+    same_day_30d = (
+        same_day_df.groupby("_Group")
+        .size()
+        .reindex(range(10), fill_value=0)
+    )
 
-        msg = ""
+    x_positions = list(range(10))
+    bar_width = 0.38
 
-        msg += (
-            f"🎯 {region_name} PAIR ANALYSIS\n\n"
-        )
+    fig, ax = plt.subplots(figsize=(12, 6), dpi=180)
 
-        msg += "<pre>\n"
+    ax.bar(
+        [x - bar_width / 2 for x in x_positions],
+        all_30d.values,
+        width=bar_width,
+        label="All 30D",
+        color="#3478B8"
+    )
 
-        msg += build_pair_analysis(
-            df,
-            temp_missing,
-            region_name
-        )
+    ax.bar(
+        [x + bar_width / 2 for x in x_positions],
+        same_day_30d.values,
+        width=bar_width,
+        label=f"{WEEKDAY_NAMES[weekday_today]} 30D",
+        color="#E59A3A"
+    )
 
-        msg += "</pre>"
+    ax.set_title(
+        f"{chart_title} | {region_name}",
+        fontsize=15,
+        fontweight="bold",
+        pad=16
+    )
+    ax.set_xlabel("Group", fontsize=11)
+    ax.set_ylabel("Number of occurrences", fontsize=11)
+    ax.set_xticks(x_positions)
+    ax.set_xticklabels(group_labels, rotation=0, fontsize=9)
+    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.grid(axis="y", linestyle="--", alpha=0.3)
+    ax.set_axisbelow(True)
+    ax.legend(loc="upper right", frameon=False)
 
-        messages.append(
-            msg
-        )
+    fig.text(
+        0.5,
+        0.01,
+        (
+            f"30-day window: {start_date:%d/%m/%Y} - "
+            f"{dataset_date:%d/%m/%Y}"
+        ),
+        ha="center",
+        fontsize=9
+    )
 
-    return messages
-    
+    fig.tight_layout(rect=[0, 0.04, 1, 1])
+
+    image_buffer = io.BytesIO()
+    fig.savefig(
+        image_buffer,
+        format="png",
+        bbox_inches="tight"
+    )
+    plt.close(fig)
+    image_buffer.seek(0)
+
+    return image_buffer, file_name
+
+
 def main():
 
-    print(
-        "Loading data..."
-    )
+    print("Loading data...")
 
     (
         df,
@@ -940,22 +674,14 @@ def main():
         df_mt,
         df_mn
     ) = load_data()
-    
+
     df = prepare_data(df)
-    
-    print(
-        "Building Missing Report..."
-    )
 
-    df_top10_missing = (
-        build_missing_report(df)
-    )
+    print("Building Missing Report...")
 
-    # ==================================
-    # ALERT ONLY
-    # Missing >= 3 days
-    # ==================================
+    df_top10_missing = build_missing_report(df)
 
+    # Alert only numbers missing for at least 3 days.
     df_top10_missing_alert = (
         df_top10_missing[
             df_top10_missing["MissingDays"] >= 3
@@ -963,169 +689,108 @@ def main():
         .reset_index(drop=True)
     )
 
-    print(
-        "Building MB..."
-    )
-
-    (
-        df_head_mb,
-        dataset_date_mb,
-        weekday_mb
-    ) = build_head_table(
-        df,
-        "MB"
-    )
-    
-    (
-        df_head_mt,
-        dataset_date_mt,
-        weekday_mt
-    ) = build_head_table(
-        df,
-        "MT"
-    )
-    
-    (
-        df_head_mn,
-        dataset_date_mn,
-        weekday_mn
-    ) = build_head_table(
-        df,
-        "MN"
-    )
-
-    # ==================================
-    # REPORT INFO
-    # ==================================
-    
+    # Resolve the selected report region.
     if REPORT_TYPE == "MN":
-    
-        dataset_date = dataset_date_mn
-        weekday_today = weekday_mn
-    
+        report_region = "MN"
     elif REPORT_TYPE == "MT":
-    
-        dataset_date = dataset_date_mt
-        weekday_today = weekday_mt
-    
+        report_region = "MT"
     else:
-    
-        dataset_date = dataset_date_mb
-        weekday_today = weekday_mb
-    
-    weekday_name = {
-        0: "Thứ 2",
-        1: "Thứ 3",
-        2: "Thứ 4",
-        3: "Thứ 5",
-        4: "Thứ 6",
-        5: "Thứ 7",
-        6: "Chủ Nhật"
-    }[weekday_today]
-    
+        report_region = "MB"
+
+    region_df = df.loc[
+        df["Region"] == report_region
+    ].copy()
+
+    if region_df.empty:
+        raise ValueError(
+            f"No scraped data found for REPORT_TYPE={report_region}"
+        )
+
+    dataset_date = (
+        region_df["Date"].max().normalize()
+    )
+
+    # SameDay is based on the actual current weekday, not the latest
+    # available draw date's weekday.
+    weekday_today = pd.Timestamp.now().dayofweek
+    weekday_name = WEEKDAY_NAMES[weekday_today]
+
+    print(f"REPORT_TYPE = {report_region}")
+    print(f"Latest data date = {dataset_date:%d/%m/%Y}")
+    print(f"SameDay weekday = {weekday_name}")
+
     # ==================================
-    # NO ALERT
+    # MESSAGE 1 - MISSING NUMBER
     # ==================================
 
     if df_top10_missing_alert.empty:
-
-        print(
-            "No number missing >= 3 days."
-        )
-
-        print(
-            "Skip Telegram notification."
-        )
-
-        print(
-            "Completed."
-        )
-
-        return
-
-    # ==================================
-    # MESSAGE 1
-    # TOP 10 MISSING
-    # ==================================
-
-    msg_missing = (
-        "🎯 MISSING NUMBER >= 3 DAYs\n\n"
-        f"📅 Dữ liệu mới nhất vào : {dataset_date:%d/%m/%Y}\n\n"
-    )
-
-    for _, row in (
-        df_top10_missing_alert
-        .iterrows()
-    ):
-
-        msg_missing += (
-            f"{row['Number2D']} | "
-            f"{row['MissingDays']} ngay | "
-            f"{row['LastRegion']}\n"
-        )
-
-    print(msg_missing)
-
-    send_telegram(
-        msg_missing
-    )
-
-    # ==================================
-    # MESSAGE 2
-    # HEAD ANALYSIS
-    # ==================================
-    
-    if REPORT_TYPE == "MN":
-    
-        region_df = df_head_mn
-    
-    elif REPORT_TYPE == "MT":
-    
-        region_df = df_head_mt
-    
+        print("No number missing >= 3 days. Skip Missing Number message.")
     else:
-    
-        region_df = df_head_mb
-    
-    msg_head = build_head_message(
-        REPORT_TYPE,
-        region_df,
-        dataset_date,
-        weekday_today
-    )
-    
-    print(
-        f"REPORT_TYPE = {REPORT_TYPE}"
-    )
-    
-    print(msg_head)
-    
-    send_telegram(
-        msg_head
-    )
-    
-    # ==================================
-    # MESSAGE 3
-    # PAIR ANALYSIS
-    # ==================================
-    
-    pair_messages = build_pair_messages(
-        df,
-        df_top10_missing_alert,
-        REPORT_TYPE
-    )
-    
-    for msg_pair in pair_messages:
-    
-        print(msg_pair)
-    
-        send_telegram(
-            msg_pair
+        msg_missing = (
+            "🎯 MISSING NUMBER >= 3 DAYs\n\n"
+            f"📅 Dữ liệu mới nhất vào : {dataset_date:%d/%m/%Y}\n\n"
         )
-    
-    print(
-        "Completed."
+
+        for _, row in df_top10_missing_alert.iterrows():
+            msg_missing += (
+                f"{row['Number2D']} | "
+                f"{row['MissingDays']} ngay | "
+                f"{row['LastRegion']}\n"
+            )
+
+        print(msg_missing)
+        send_telegram(msg_missing)
+
+    # ==================================
+    # MESSAGE 2 - GROUP ANALYSIS 2 DIGITS
+    # ==================================
+
+    print("Building 2-digit Group Analysis chart...")
+
+    chart_2d, file_2d = build_group_chart(
+        region_df,
+        report_region,
+        dataset_date,
+        weekday_today,
+        digit_type=2
     )
+
+    caption_2d = (
+        f"📊 {report_region} - GROUP ANALYSIS 2 DIGITS\n"
+        f"Data through: {dataset_date:%d/%m/%Y}\n"
+        f"Comparison: All 30D vs {weekday_name} 30D"
+    )
+
+    print(f"Sending {file_2d}...")
+    send_telegram_photo(chart_2d, caption_2d)
+    chart_2d.close()
+
+    # ==================================
+    # MESSAGE 3 - GROUP ANALYSIS 3 DIGITS
+    # ==================================
+
+    print("Building 3-digit Group Analysis chart...")
+
+    chart_3d, file_3d = build_group_chart(
+        region_df,
+        report_region,
+        dataset_date,
+        weekday_today,
+        digit_type=3
+    )
+
+    caption_3d = (
+        f"📊 {report_region} - GROUP ANALYSIS 3 DIGITS\n"
+        f"Data through: {dataset_date:%d/%m/%Y}\n"
+        f"Comparison: All 30D vs {weekday_name} 30D"
+    )
+
+    print(f"Sending {file_3d}...")
+    send_telegram_photo(chart_3d, caption_3d)
+    chart_3d.close()
+
+    print("Completed.")
+
 
 # ==================================================
 # SCRAPE STATUS MESSAGE
