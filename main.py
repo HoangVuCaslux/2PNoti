@@ -1052,11 +1052,14 @@ def main():
     df, df_mb, df_mt, df_mn = load_data()
     df = prepare_data(df)
 
-    # Kiểm tra phép tính cho số MB 48
+# Kiểm tra phép tính cho số MB 48
 check_number = "48"
+
 check = df.copy()
 check["_Date"] = pd.to_datetime(check["Date"]).dt.normalize()
-check["Number2D"] = check["Number"].astype(str).str[-2:].str.zfill(2)
+check["Number2D"] = (
+    check["Number"].astype(str).str[-2:].str.zfill(2)
+)
 
 current_date = (
     pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
@@ -1064,62 +1067,87 @@ current_date = (
     .tz_localize(None)
 )
 
+# Tìm tối đa 5 ngày MB gần nhất mà số 48 xuất hiện.
 mb_dates_48 = sorted(
     check.loc[
-        check["Region"].eq("MB") & check["Number2D"].eq(check_number),
+        check["Region"].eq("MB")
+        & check["Number2D"].eq(check_number),
         "_Date"
     ].drop_duplicates(),
     reverse=True
 )
 
-print(f"MB {check_number}: 3 ngày xuất hiện gần nhất")
-for draw_date in mb_dates_48[:3]:
-    print(f"  {draw_date:%Y-%m-%d}")
+print(f"MB {check_number}: các ngày xuất hiện gần nhất")
+for rank, draw_date in enumerate(mb_dates_48[:5], start=1):
+    print(f"  Lần {rank}: {draw_date:%Y-%m-%d}")
 
+# Tính top1_related_3 từ MN và MT trong 3 ngày MB gần nhất.
 cross = check.loc[check["Region"].isin(["MN", "MT"])]
-recent_cross = cross.loc[cross["_Date"].isin(mb_dates_48[:3])]
 
-related_counts = recent_cross["Number2D"].value_counts()
+recent_cross_3 = cross.loc[
+    cross["_Date"].isin(mb_dates_48[:3])
+]
+
+related_counts_3 = recent_cross_3["Number2D"].value_counts()
 top_related_3 = sorted(
-    related_counts.items(),
+    related_counts_3.items(),
     key=lambda item: (-item[1], int(item[0]))
 )
 
-print("\nSố MN/MT xuất hiện trong các ngày MB trên:")
+print("\nSố MN/MT xuất hiện trong 3 ngày MB gần nhất:")
 if top_related_3:
     print(
-        pd.DataFrame(top_related_3, columns=["number_2d", "count"])
-        .to_string(index=False)
+        pd.DataFrame(
+            top_related_3,
+            columns=["number_2d", "count"]
+        ).to_string(index=False)
     )
-    confirm_num_1 = top_related_3[0][0]
+    top1_related_3 = top_related_3[0][0]
 else:
-    confirm_num_1 = "-"
+    top1_related_3 = None
     print("Không có dữ liệu MN/MT trong các ngày đó.")
 
-related5_counts = cross.loc[
-    cross["_Date"].isin(mb_dates_48[:5]), "Number2D"
-].value_counts()
+# Tính Top 3 số MN/MT trong 5 ngày MB gần nhất.
+recent_cross_5 = cross.loc[
+    cross["_Date"].isin(mb_dates_48[:5])
+]
+
+related_counts_5 = recent_cross_5["Number2D"].value_counts()
 top3_related_5 = {
-    number for number, _ in sorted(
-        related5_counts.items(),
+    number
+    for number, _ in sorted(
+        related_counts_5.items(),
         key=lambda item: (-item[1], int(item[0]))
     )[:3]
 }
 
-if confirm_num_1 not in top3_related_5:
-    confirm_num_1 = "-"
+# Confirm_num_1 là top1_related_3 nếu nằm trong Top 3 của related_5.
+confirm_num_1 = (
+    top1_related_3
+    if top1_related_3 in top3_related_5
+    else "-"
+)
 
-print(f"\nConfirm_num_1: {confirm_num_1}")
+print(f"\ntop1_related_3: {top1_related_3 or '-'}")
+print(f"Top 3 related_5: {sorted(top3_related_5, key=int)}")
+print(f"Confirm_num_1: {confirm_num_1}")
 
+# Kiểm tra số lần Confirm_num_1 xuất hiện ở MN và MT ngày hiện tại.
 if confirm_num_1 != "-":
-    today_cross = cross.loc[cross["_Date"].eq(current_date)]
+    today_cross = cross.loc[
+        cross["_Date"].eq(current_date)
+    ]
+
+    print(f"\nSố lần {confirm_num_1} xuất hiện ngày {current_date:%Y-%m-%d}:")
     for region in ("MN", "MT"):
         count = int(
             today_cross.loc[
-                today_cross["Region"].eq(region), "Number2D"
+                today_cross["Region"].eq(region),
+                "Number2D"
             ].value_counts().get(confirm_num_1, 0)
         )
-        print(f"{region} hôm nay: {count} lần")
+        status = "Đạt điều kiện" if count >= 2 else "Chưa đạt điều kiện"
+        print(f"  {region}: {count} lần — {status}")
 
     # MB workflow: two filtered text messages and one 3D grouped-column chart.
     # MN/MT are inputs for confirmation; this branch only runs for REPORT_TYPE=MB.
