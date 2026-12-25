@@ -2,6 +2,7 @@ import os
 import re
 import requests
 import pandas as pd
+import numpy as np
 import io
 import matplotlib
 matplotlib.use('Agg')
@@ -596,7 +597,7 @@ def build_group_chart(
     )
 
     same_day_df = window_df.loc[
-        window_df["_DrawDate"].dt.dayofweek == weekday_today
+        window_df["_DrawDate"].dt.day_of_week == weekday_today
     ]
 
     same_day_30d = (
@@ -875,7 +876,7 @@ def build_mb_group_order(df, current_date, weekday_today):
         start_date = current_date - pd.Timedelta(days=window - 1)
         selected = work.loc[
             work["_Date"].between(start_date, current_date, inclusive="both")
-            & work["_Date"].dt.dayofweek.eq(weekday_today)
+            & work["_Date"].dt.day_of_week.eq(weekday_today)
         ]
         selected_groups = selected["_GroupStart"].map(
             lambda x: f"{int(x):02d}-{int(x) + 9:02d}"
@@ -1059,7 +1060,7 @@ def main():
             .normalize()
             .tz_localize(None)
         )
-        weekday_today = current_date.dayofweek
+        weekday_today = current_date.day_of_week
         group_order = build_mb_group_order(df, current_date, weekday_today)
         ranked = build_mb_confirm_rows(df, current_date, group_order)
 
@@ -1095,7 +1096,7 @@ def main():
         .reset_index(drop=True)
     )
 
-    weekday_today = pd.Timestamp.now(tz="Asia/Ho_Chi_Minh").dayofweek
+    weekday_today = pd.Timestamp.now(tz="Asia/Ho_Chi_Minh").day_of_week
     weekday_name = WEEKDAY_NAMES[weekday_today]
     print(f"REPORT_MODE = {REPORT_MODE}")
     print(f"REPORT_TYPE = {REPORT_TYPE}")
