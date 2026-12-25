@@ -1020,6 +1020,7 @@ def build_mb_confirm_rows(df, current_date, group_order):
             "days_since_last": (
                 (current_date - dates[0]).days if dates else pd.NA
             ),
+            "Max_f": max(values) if values else pd.NA,
             "Mean_f": mean_f,
             "Median_f": median_f,
             "Confirm_num_1": confirm,
@@ -1029,7 +1030,7 @@ def build_mb_confirm_rows(df, current_date, group_order):
 
     columns = [
         "group", "_group_rank", "number_2d", "days_since_last",
-        "Mean_f", "Median_f", "Confirm_num_1",
+        "Max_f", "Mean_f", "Median_f", "Confirm_num_1",
         "Pass_confirm_on", "No_Appear",
     ]
     return pd.DataFrame(rows, columns=columns).sort_values(
@@ -1051,6 +1052,7 @@ def build_mb_confirm_message(rows, title):
         mean_text = "-" if pd.isna(row["Mean_f"]) else str(int(row["Mean_f"]))
         median_text = "-" if pd.isna(row["Median_f"]) else str(int(row["Median_f"]))
         days_text = "-" if pd.isna(row["days_since_last"]) else str(int(row["days_since_last"]))
+        max_f_text = "-" if pd.isna(row["Max_f"]) else str(int(row["Max_f"]))
         passed_regions = set(
             region.strip() for region in str(row["Pass_confirm_on"]).split(",")
         )
@@ -1065,7 +1067,7 @@ def build_mb_confirm_message(rows, title):
         if appearances:
             confirm_text += " - " + ", ".join(appearances)
         lines.append(
-            f"<b>{row['number_2d']}</b> | {days_text} days | {confirm_text}"
+            f"<b>{row['number_2d']}</b> | {days_text} days ({max_f_text} days) | {confirm_text}"
         )
         lines.append(
             f"Mean: {mean_text} days | Median: {median_text} days"
