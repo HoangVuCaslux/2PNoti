@@ -1052,6 +1052,75 @@ def main():
     df, df_mb, df_mt, df_mn = load_data()
     df = prepare_data(df)
 
+    # Kiểm tra phép tính cho số MB 48
+check_number = "48"
+check = df.copy()
+check["_Date"] = pd.to_datetime(check["Date"]).dt.normalize()
+check["Number2D"] = check["Number"].astype(str).str[-2:].str.zfill(2)
+
+current_date = (
+    pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
+    .normalize()
+    .tz_localize(None)
+)
+
+mb_dates_48 = sorted(
+    check.loc[
+        check["Region"].eq("MB") & check["Number2D"].eq(check_number),
+        "_Date"
+    ].drop_duplicates(),
+    reverse=True
+)
+
+print(f"MB {check_number}: 3 ngày xuất hiện gần nhất")
+for draw_date in mb_dates_48[:3]:
+    print(f"  {draw_date:%Y-%m-%d}")
+
+cross = check.loc[check["Region"].isin(["MN", "MT"])]
+recent_cross = cross.loc[cross["_Date"].isin(mb_dates_48[:3])]
+
+related_counts = recent_cross["Number2D"].value_counts()
+top_related_3 = sorted(
+    related_counts.items(),
+    key=lambda item: (-item[1], int(item[0]))
+)
+
+print("\nSố MN/MT xuất hiện trong các ngày MB trên:")
+if top_related_3:
+    print(
+        pd.DataFrame(top_related_3, columns=["number_2d", "count"])
+        .to_string(index=False)
+    )
+    confirm_num_1 = top_related_3[0][0]
+else:
+    confirm_num_1 = "-"
+    print("Không có dữ liệu MN/MT trong các ngày đó.")
+
+related5_counts = cross.loc[
+    cross["_Date"].isin(mb_dates_48[:5]), "Number2D"
+].value_counts()
+top3_related_5 = {
+    number for number, _ in sorted(
+        related5_counts.items(),
+        key=lambda item: (-item[1], int(item[0]))
+    )[:3]
+}
+
+if confirm_num_1 not in top3_related_5:
+    confirm_num_1 = "-"
+
+print(f"\nConfirm_num_1: {confirm_num_1}")
+
+if confirm_num_1 != "-":
+    today_cross = cross.loc[cross["_Date"].eq(current_date)]
+    for region in ("MN", "MT"):
+        count = int(
+            today_cross.loc[
+                today_cross["Region"].eq(region), "Number2D"
+            ].value_counts().get(confirm_num_1, 0)
+        )
+        print(f"{region} hôm nay: {count} lần")
+
     # MB workflow: two filtered text messages and one 3D grouped-column chart.
     # MN/MT are inputs for confirmation; this branch only runs for REPORT_TYPE=MB.
     if REPORT_TYPE == "MB":
