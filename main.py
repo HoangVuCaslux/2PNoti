@@ -569,6 +569,16 @@ def build_group_chart(
         & (date_series <= dataset_date)
     ].copy()
 
+    # Number3D must come from a source prize with at least three digits.
+    # This excludes two-digit prizes that prepare_data left-padded to 0xx.
+    if digit_type == 3:
+        source_digit_count = (
+            window_df["Number"].astype(str)
+            .str.replace(r"\D", "", regex=True)
+            .str.len()
+        )
+        window_df = window_df.loc[source_digit_count >= 3].copy()
+
     window_df["_DrawDate"] = pd.to_datetime(
         window_df["Date"]
     ).dt.normalize()
@@ -851,11 +861,224 @@ def build_total_weekday_report(df, weekday_today):
     return "\n".join(lines)
 
 
+def _group_label(number):
+    start = (int(str(number).zfill(2)[-2:]) // 10) * 10
+    return f"{start:02d}-{start + 9:02d}"
+
+
+def build_mb_group_order(df, current_date, weekday_today):
+    """Rank MB groups using same-weekday counts in the 14/30-day windows."""
+    work = df.loc[df["Region"].eq("MB")].copy()
+    work["_Date"] = pd.to_datetime(work["Date"]).dt.normalize()
+    work["Number2D"] = work["Number"].astype(str).str[-2:].str.zfill(2)
+    work["_GroupStart"] = work["Number2D"].str[0].astype(int) * 10
+    labels = [f"{i:02d}-{i + 9:02d}" for i in range(0, 100, 10)]
+    stats = pd.DataFrame({"group": labels})
+
+    for window in (14, 30):
+        start_date = current_date - pd.Timedelta(days=window - 1)
+        selected = work.loc[
+            work["_Date"].between(start_date, current_date, inclusive="both")
+            & work["_Date"].dt.dayofweek.eq(weekday_today)
+        ]
+        selected_groups = selected["_GroupStart"].map(
+            lambda x: f"{int(x):02d}-{int(x) + 9:02d}"
+        )
+        group_counts = selected_groups.value_counts().reindex(labels, fill_value=0)
+        stats[f"count_{window}d"] = stats["group"].map(group_counts).fillna(0).astype(int)
+        stats[f"rank_{window}d"] = stats[f"count_{window}d"].rank(
+            method="min", ascending=False
+        ).astype(int)
+
+    # First: 30-day leader, breaking ties by the 14-day rank.
+    first_group = (
+        stats.loc[stats["rank_30d"].eq(1)]
+        .sort_values(["rank_14d", "group"])
+        .iloc[0]["group"]
+    )
+    # Second: best remaining 14-day leader, breaking ties by the 30-day rank.
+    top14_remaining = stats.loc[
+        stats["rank_14d"].eq(1) & stats["group"].ne(first_group)
+    ].sort_values(["rank_30d", "group"])
+    if not top14_remaining.empty:
+        second_group = top14_remaining.iloc[0]["group"]
+    else:
+        second_group = (
+            stats.loc[stats["group"].ne(first_group)]
+            .sort_values(["rank_14d", "rank_30d", "group"])
+            .iloc[0]["group"]
+        )
+
+    priority = [first_group, second_group]
+    remaining_ties = stats.loc[
+        (stats["rank_30d"].eq(1) | stats["rank_14d"].eq(1))
+        & ~stats["group"].isin(priority)
+    ].sort_values(["rank_30d", "rank_14d", "group"])
+    priority += remaining_ties["group"].tolist()
+    rest = (
+        stats.loc[~stats["group"].isin(priority)]
+        .sort_values(["rank_30d", "rank_14d", "group"])["group"]
+        .tolist()
+    )
+    return priority + rest
+
+
+def build_mb_confirm_rows(df, current_date, group_order):
+    """Keep numbers whose Confirm_num_1 occurs twice in MN or MT today."""
+    work = df.copy()
+    work["_Date"] = pd.to_datetime(work["Date"]).dt.normalize()
+    work["Number2D"] = work["Number"].astype(str).str[-2:].str.zfill(2)
+    mb = work.loc[work["Region"].eq("MB")]
+    cross = work.loc[work["Region"].isin(["MN", "MT"])]
+    current_cross = cross.loc[cross["_Date"].eq(current_date)]
+    today_counts = {
+        region: current_cross.loc[
+            current_cross["Region"].eq(region), "Number2D"
+        ].value_counts()
+        for region in ("MN", "MT")
+    }
+    group_rank = {group: rank for rank, group in enumerate(group_order)}
+    rows = []
+
+    for number in (f"{i:02d}" for i in range(100)):
+        dates = sorted(
+            mb.loc[mb["Number2D"].eq(number), "_Date"].drop_duplicates(),
+            reverse=True,
+        )
+        gaps = [
+            (dates[i - 1] - dates[i]).days
+            for i in range(1, min(6, len(dates)))
+        ]
+        related3_counts = cross.loc[
+            cross["_Date"].isin(dates[:3]), "Number2D"
+        ].value_counts()
+        related3 = sorted(
+            related3_counts.items(), key=lambda item: (-item[1], int(item[0]))
+        )
+        top1_related_3 = related3[0][0] if related3 else None
+
+        related5_counts = cross.loc[
+            cross["_Date"].isin(dates[:5]), "Number2D"
+        ].value_counts()
+        related5 = sorted(
+            related5_counts.items(), key=lambda item: (-item[1], int(item[0]))
+        )[:3]
+        related5_numbers = {item[0] for item in related5}
+        confirm = (
+            top1_related_3
+            if top1_related_3 in related5_numbers
+            else "-"
+        )
+        if confirm == "-":
+            continue
+
+        pass_regions = []
+        no_appear = []
+        for region in ("MN", "MT"):
+            count = int(today_counts[region].get(confirm, 0))
+            no_appear.append(f"{region}({count})")
+            if count >= 2:
+                pass_regions.append(region)
+        if not pass_regions:
+            continue
+
+        group = _group_label(number)
+        values = gaps[:5]
+        mean_f = int(round(float(np.mean(values)))) if values else pd.NA
+        median_f = int(round(float(np.median(values)))) if values else pd.NA
+        rows.append({
+            "group": group,
+            "_group_rank": group_rank[group],
+            "number_2d": number,
+            "days_since_last": (
+                (current_date - dates[0]).days if dates else pd.NA
+            ),
+            "Mean_f": mean_f,
+            "Median_f": median_f,
+            "Confirm_num_1": confirm,
+            "Pass_confirm_on": ", ".join(pass_regions),
+            "No_Appear": ", ".join(no_appear),
+        })
+
+    columns = [
+        "group", "_group_rank", "number_2d", "days_since_last",
+        "Mean_f", "Median_f", "Confirm_num_1",
+        "Pass_confirm_on", "No_Appear",
+    ]
+    return pd.DataFrame(rows, columns=columns).sort_values(
+        ["_group_rank", "number_2d"]
+    ).reset_index(drop=True)
+
+
+def build_mb_confirm_message(rows, title):
+    lines = [
+        f"<b>{title}</b>",
+        "<code>number_2d | days_since_last | Mean_f | Median_f | Confirm_num_1 | Pass_confirm_on | No_Appear</code>",
+    ]
+    if rows.empty:
+        lines.append("Không có số nào thỏa điều kiện.")
+        return "\n".join(lines)
+
+    current_group = None
+    for _, row in rows.iterrows():
+        if row["group"] != current_group:
+            current_group = row["group"]
+            lines.append(f"\n<b>Nhóm {current_group}</b>")
+        mean_text = "-" if pd.isna(row["Mean_f"]) else str(int(row["Mean_f"]))
+        median_text = "-" if pd.isna(row["Median_f"]) else str(int(row["Median_f"]))
+        days_text = "-" if pd.isna(row["days_since_last"]) else str(int(row["days_since_last"]))
+        lines.append(
+            f"{row['number_2d']} | {days_text} | {mean_text} | {median_text} | "
+            f"{row['Confirm_num_1']} | {row['Pass_confirm_on']} | {row['No_Appear']}"
+        )
+    message = "\n".join(lines)
+    if len(message) > 4000:
+        raise ValueError(f"{title} vượt giới hạn Telegram 4000 ký tự ({len(message)}).")
+    return message
+
+
 def main():
 
     print("Loading data...")
     df, df_mb, df_mt, df_mn = load_data()
     df = prepare_data(df)
+
+    # MB workflow: two filtered text messages and one 3D grouped-column chart.
+    # MN/MT are inputs for confirmation; this branch only runs for REPORT_TYPE=MB.
+    if REPORT_TYPE == "MB":
+        current_date = (
+            pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
+            .normalize()
+            .tz_localize(None)
+        )
+        weekday_today = current_date.dayofweek
+        group_order = build_mb_group_order(df, current_date, weekday_today)
+        ranked = build_mb_confirm_rows(df, current_date, group_order)
+
+        top_two = set(group_order[:2])
+        first_rows = ranked.loc[ranked["group"].isin(top_two)].copy()
+        remaining_rows = ranked.loc[~ranked["group"].isin(top_two)].copy()
+
+        send_telegram(build_mb_confirm_message(
+            first_rows,
+            f"📊 MB | 2 nhóm đầu | {WEEKDAY_NAMES[weekday_today]} | {current_date:%d/%m/%Y}",
+        ))
+        send_telegram(build_mb_confirm_message(
+            remaining_rows,
+            f"📊 MB | Các nhóm còn lại | {WEEKDAY_NAMES[weekday_today]} | {current_date:%d/%m/%Y}",
+        ))
+
+        mb_region = df.loc[df["Region"].eq("MB")].copy()
+        chart, _ = build_group_chart(
+            mb_region, "MB", current_date, weekday_today, digit_type=3
+        )
+        send_telegram_photo(
+            chart,
+            f"📊 MB | Nhóm number_3d trong 30 ngày đến {current_date:%d/%m/%Y}",
+        )
+        chart.close()
+        print("Completed MB report: two text messages and one number_3d chart.")
+        return
 
     print("Building Missing Report...")
     df_top10_missing = build_missing_report(df)
