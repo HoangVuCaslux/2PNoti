@@ -1046,112 +1046,78 @@ def build_mb_confirm_message(rows, title):
     return message
 
 
+def debug_check_mb_number(df, number="48"):
+    """Print the inputs and related-number calculation for one MB number."""
+    check = df.copy()
+    check["_Date"] = pd.to_datetime(check["Date"]).dt.normalize()
+    check["Number2D"] = check["Number"].astype(str).str[-2:].str.zfill(2)
+    current_date = (
+        pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
+        .normalize()
+        .tz_localize(None)
+    )
+
+    mb_dates = sorted(
+        check.loc[
+            check["Region"].eq("MB") & check["Number2D"].eq(number),
+            "_Date",
+        ].drop_duplicates(),
+        reverse=True,
+    )
+    print(f"DEBUG MB {number}: 5 ngày xuất hiện gần nhất")
+    for rank, draw_date in enumerate(mb_dates[:5], start=1):
+        print(f"  Lần {rank}: {draw_date:%Y-%m-%d}")
+
+    cross = check.loc[check["Region"].isin(["MN", "MT"])]
+    recent3 = cross.loc[cross["_Date"].isin(mb_dates[:3])]
+    counts3 = recent3["Number2D"].value_counts()
+    ranked3 = sorted(
+        counts3.items(), key=lambda item: (-item[1], int(item[0]))
+    )
+    print("DEBUG MN/MT counts trên 3 ngày MB gần nhất:")
+    if ranked3:
+        print(pd.DataFrame(ranked3, columns=["number_2d", "count"]).to_string(index=False))
+        top1_related_3 = ranked3[0][0]
+    else:
+        top1_related_3 = None
+        print("  Không có dữ liệu MN/MT trong các ngày này.")
+
+    recent5 = cross.loc[cross["_Date"].isin(mb_dates[:5])]
+    counts5 = recent5["Number2D"].value_counts()
+    ranked5 = sorted(
+        counts5.items(), key=lambda item: (-item[1], int(item[0]))
+    )[:3]
+    top3_related_5 = {item[0] for item in ranked5}
+    confirm = (
+        top1_related_3
+        if top1_related_3 in top3_related_5
+        else "-"
+    )
+    print(f"DEBUG Top 3 related_5: {ranked5}")
+    print(f"DEBUG Confirm_num_1: {confirm}")
+
+    if confirm != "-":
+        today_cross = cross.loc[cross["_Date"].eq(current_date)]
+        for region in ("MN", "MT"):
+            count = int(
+                today_cross.loc[
+                    today_cross["Region"].eq(region), "Number2D"
+                ].value_counts().get(confirm, 0)
+            )
+            status = "PASS" if count >= 2 else "chưa đạt"
+            print(f"DEBUG {region} hôm nay: {count} lần ({status})")
+
+
 def main():
 
     print("Loading data...")
     df, df_mb, df_mt, df_mn = load_data()
     df = prepare_data(df)
 
-# Kiểm tra phép tính cho số MB 48
-check_number = "48"
-
-check = df.copy()
-check["_Date"] = pd.to_datetime(check["Date"]).dt.normalize()
-check["Number2D"] = (
-    check["Number"].astype(str).str[-2:].str.zfill(2)
-)
-
-current_date = (
-    pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
-    .normalize()
-    .tz_localize(None)
-)
-
-# Tìm tối đa 5 ngày MB gần nhất mà số 48 xuất hiện.
-mb_dates_48 = sorted(
-    check.loc[
-        check["Region"].eq("MB")
-        & check["Number2D"].eq(check_number),
-        "_Date"
-    ].drop_duplicates(),
-    reverse=True
-)
-
-print(f"MB {check_number}: các ngày xuất hiện gần nhất")
-for rank, draw_date in enumerate(mb_dates_48[:5], start=1):
-    print(f"  Lần {rank}: {draw_date:%Y-%m-%d}")
-
-# Tính top1_related_3 từ MN và MT trong 3 ngày MB gần nhất.
-cross = check.loc[check["Region"].isin(["MN", "MT"])]
-
-recent_cross_3 = cross.loc[
-    cross["_Date"].isin(mb_dates_48[:3])
-]
-
-related_counts_3 = recent_cross_3["Number2D"].value_counts()
-top_related_3 = sorted(
-    related_counts_3.items(),
-    key=lambda item: (-item[1], int(item[0]))
-)
-
-print("\nSố MN/MT xuất hiện trong 3 ngày MB gần nhất:")
-if top_related_3:
-    print(
-        pd.DataFrame(
-            top_related_3,
-            columns=["number_2d", "count"]
-        ).to_string(index=False)
-    )
-    top1_related_3 = top_related_3[0][0]
-else:
-    top1_related_3 = None
-    print("Không có dữ liệu MN/MT trong các ngày đó.")
-
-# Tính Top 3 số MN/MT trong 5 ngày MB gần nhất.
-recent_cross_5 = cross.loc[
-    cross["_Date"].isin(mb_dates_48[:5])
-]
-
-related_counts_5 = recent_cross_5["Number2D"].value_counts()
-top3_related_5 = {
-    number
-    for number, _ in sorted(
-        related_counts_5.items(),
-        key=lambda item: (-item[1], int(item[0]))
-    )[:3]
-}
-
-# Confirm_num_1 là top1_related_3 nếu nằm trong Top 3 của related_5.
-confirm_num_1 = (
-    top1_related_3
-    if top1_related_3 in top3_related_5
-    else "-"
-)
-
-print(f"\ntop1_related_3: {top1_related_3 or '-'}")
-print(f"Top 3 related_5: {sorted(top3_related_5, key=int)}")
-print(f"Confirm_num_1: {confirm_num_1}")
-
-# Kiểm tra số lần Confirm_num_1 xuất hiện ở MN và MT ngày hiện tại.
-if confirm_num_1 != "-":
-    today_cross = cross.loc[
-        cross["_Date"].eq(current_date)
-    ]
-
-    print(f"\nSố lần {confirm_num_1} xuất hiện ngày {current_date:%Y-%m-%d}:")
-    for region in ("MN", "MT"):
-        count = int(
-            today_cross.loc[
-                today_cross["Region"].eq(region),
-                "Number2D"
-            ].value_counts().get(confirm_num_1, 0)
-        )
-        status = "Đạt điều kiện" if count >= 2 else "Chưa đạt điều kiện"
-        print(f"  {region}: {count} lần — {status}")
-
     # MB workflow: two filtered text messages and one 3D grouped-column chart.
     # MN/MT are inputs for confirmation; this branch only runs for REPORT_TYPE=MB.
     if REPORT_TYPE == "MB":
+        debug_check_mb_number(df, "48")
         current_date = (
             pd.Timestamp.now(tz="Asia/Ho_Chi_Minh")
             .normalize()
